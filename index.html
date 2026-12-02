@@ -55,14 +55,6 @@
   <span id="status" class="status">Hazır</span>
 </div>
 
-<div class="toolbar" style="margin-top:-4px;">
-  <button id="fAll" onclick="setFilter('ALL')" style="background:#f0b90b;">Tümü</button>
-  <button id="fAL" onclick="setFilter('AL')" style="background:#2b3139;color:#0ecb81;">AL</button>
-  <button id="fSAT" onclick="setFilter('SAT')" style="background:#2b3139;color:#f6465d;">SAT</button>
-  <button id="fBEKLE" onclick="setFilter('BEKLE')" style="background:#2b3139;color:#f0b90b;">BEKLE</button>
-  <span id="countInfo" class="status"></span>
-</div>
-
 <div class="wrap">
   <table id="resultTable">
     <thead>
@@ -103,16 +95,6 @@ const KLINES_LIMIT = 300;
 
 // ==================== INDICATORS ====================
 
-function ema(arr, period) {
-  if (arr.length < period) return null;
-  const k = 2 / (period + 1);
-  let val = arr.slice(0, period).reduce((a, b) => a + b, 0) / period;
-  for (let i = period; i < arr.length; i++) {
-    val = arr[i] * k + val * (1 - k);
-  }
-  return val;
-}
-
 function dema(arr, period) {
   if (arr.length < period * 2) return null;
   const ema1 = [];
@@ -126,6 +108,16 @@ function dema(arr, period) {
   const ema2 = ema(ema1, period);
   if (ema2 === null) return null;
   return 2 * ema1[ema1.length - 1] - ema2;
+}
+
+function ema(arr, period) {
+  if (arr.length < period) return null;
+  const k = 2 / (period + 1);
+  let val = arr.slice(0, period).reduce((a, b) => a + b, 0) / period;
+  for (let i = period; i < arr.length; i++) {
+    val = arr[i] * k + val * (1 - k);
+  }
+  return val;
 }
 
 function rsi(closes, period = 14) {
@@ -374,10 +366,8 @@ async function fetchKlines(symbol, interval) {
   return res.json();
 }
 
-// ==================== RENDER / FILTER ====================
+// ==================== MAIN SCAN ====================
 
-let lastResults = [];
-let currentFilter = 'ALL';
 let scanning = false;
 
 function fmtPrice(v) {
@@ -388,87 +378,12 @@ function fmtPrice(v) {
   return v.toFixed(7);
 }
 
-function setFilter(f) {
-  currentFilter = f;
-  const map = { ALL: 'fAll', AL: 'fAL', SAT: 'fSAT', BEKLE: 'fBEKLE' };
-  Object.keys(map).forEach(k => {
-    const b = document.getElementById(map[k]);
-    if (k === f) {
-      b.style.background = k === 'ALL' ? '#f0b90b' : (k === 'AL' ? '#0ecb81' : (k === 'SAT' ? '#f6465d' : '#f0b90b'));
-      b.style.color = '#0b0e11';
-    } else {
-      b.style.background = '#2b3139';
-      b.style.color = k === 'AL' ? '#0ecb81' : (k === 'SAT' ? '#f6465d' : '#f0b90b');
-    }
-  });
-  renderResults();
-}
-
-function renderResults() {
-  const tbody = document.getElementById('tbody');
-  tbody.innerHTML = '';
-  const filtered = currentFilter === 'ALL'
-    ? lastResults
-    : lastResults.filter(r => !r.error && r.signal === currentFilter);
-
-  const order = { AL: 0, BEKLE: 1, SAT: 2 };
-  const sorted = [...filtered].sort((a, b) => {
-    if (a.error) return 1;
-    if (b.error) return -1;
-    const oa = order[a.signal] ?? 3;
-    const ob = order[b.signal] ?? 3;
-    if (oa !== ob) return oa - ob;
-    return b.total - a.total;
-  });
-
-  const countInfo = document.getElementById('countInfo');
-  const alCount = lastResults.filter(r => !r.error && r.signal === 'AL').length;
-  const satCount = lastResults.filter(r => !r.error && r.signal === 'SAT').length;
-  const bekCount = lastResults.filter(r => !r.error && r.signal === 'BEKLE').length;
-  countInfo.textContent = 'AL:' + alCount + ' SAT:' + satCount + ' BEKLE:' + bekCount;
-  countInfo.className = 'status ok';
-
-  if (sorted.length === 0) {
-    tbody.innerHTML = '<tr><td colspan="11" style="padding:20px;color:#5e6673;">Bu filtreye uygun sinyal yok.</td></tr>';
-    return;
-  }
-
-  sorted.forEach((r, idx) => {
-    const tr = document.createElement('tr');
-    if (r.error) {
-      tr.innerHTML = '<td>' + (idx + 1) + '</td><td>' + r.sym + '</td><td colspan="9" style="color:#f6465d;">' + r.error + '</td>';
-    } else {
-      const fmt = (s) => '<span class="tf-score">' + (s.score > 0 ? '+' : '') + s.score + '</span>';
-      const priceStr = fmtPrice(r.currentPrice);
-      const rangeStr = (r.entryLow !== null && r.entryHigh !== null)
-        ? fmtPrice(r.entryLow) + ' ~ ' + fmtPrice(r.entryHigh) : '-';
-      const tpStr = fmtPrice(r.tp);
-      const slStr = fmtPrice(r.sl);
-
-      tr.innerHTML =
-        '<td>' + (idx + 1) + '</td>' +
-        '<td>' + r.sym + '</td>' +
-        '<td class="num">' + priceStr + '</td>' +
-        '<td class="num" style="font-size:10px;">' + rangeStr + '</td>' +
-        '<td class="num" style="color:#0ecb81;">' + tpStr + '</td>' +
-        '<td class="num" style="color:#f6465d;">' + slStr + '</td>' +
-        '<td>' + fmt(r.s15) + '</td>' +
-        '<td>' + fmt(r.s1h) + '</td>' +
-        '<td>' + fmt(r.s4h) + '</td>' +
-        '<td>' + fmt(r.s1d) + '</td>' +
-        '<td class="signal-' + r.signal + '">' + r.signal + '</td>';
-    }
-    tbody.appendChild(tr);
-  });
-}
-
-// ==================== MAIN SCAN ====================
-
 async function runScan() {
   if (scanning) return;
   scanning = true;
   const btn = document.getElementById('btnScan');
   const statusEl = document.getElementById('status');
+  const tbody = document.getElementById('tbody');
   btn.disabled = true;
   statusEl.textContent = 'Semboller alınıyor...';
   statusEl.className = 'status';
@@ -476,7 +391,7 @@ async function runScan() {
   try {
     const symbols = await fetchTopSymbols();
     statusEl.textContent = symbols.length + ' sembol, K线 verileri çekiliyor...';
-    document.getElementById('tbody').innerHTML = '';
+    tbody.innerHTML = '';
 
     const intervals = ['15m', '1h', '4h', '1d'];
     const results = [];
@@ -517,8 +432,33 @@ async function runScan() {
       }
     }
 
-    lastResults = results;
-    renderResults();
+    results.forEach((r, idx) => {
+      const tr = document.createElement('tr');
+      if (r.error) {
+        tr.innerHTML = '<td>' + (idx + 1) + '</td><td>' + r.sym + '</td><td colspan="9" style="color:#f6465d;">' + r.error + '</td>';
+      } else {
+        const fmt = (s) => '<span class="tf-score">' + (s.score > 0 ? '+' : '') + s.score + '</span>';
+        const priceStr = fmtPrice(r.currentPrice);
+        const rangeStr = (r.entryLow !== null && r.entryHigh !== null)
+          ? fmtPrice(r.entryLow) + ' ~ ' + fmtPrice(r.entryHigh) : '-';
+        const tpStr = fmtPrice(r.tp);
+        const slStr = fmtPrice(r.sl);
+
+        tr.innerHTML =
+          '<td>' + (idx + 1) + '</td>' +
+          '<td>' + r.sym + '</td>' +
+          '<td class="num">' + priceStr + '</td>' +
+          '<td class="num" style="font-size:10px;">' + rangeStr + '</td>' +
+          '<td class="num" style="color:#0ecb81;">' + tpStr + '</td>' +
+          '<td class="num" style="color:#f6465d;">' + slStr + '</td>' +
+          '<td>' + fmt(r.s15) + '</td>' +
+          '<td>' + fmt(r.s1h) + '</td>' +
+          '<td>' + fmt(r.s4h) + '</td>' +
+          '<td>' + fmt(r.s1d) + '</td>' +
+          '<td class="signal-' + r.signal + '">' + r.signal + '</td>';
+      }
+      tbody.appendChild(tr);
+    });
 
     statusEl.textContent = 'Tamamlandı: ' + new Date().toLocaleTimeString();
     statusEl.className = 'status ok';
@@ -531,8 +471,6 @@ async function runScan() {
     btn.disabled = false;
   }
 }
-
-// ==================== AUTO SCAN ====================
 
 setInterval(() => {
   if (!scanning) runScan();
