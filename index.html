@@ -1,0 +1,483 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>Binance Futures Sinyal Tarayıcı</title>
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    margin: 0; padding: 8px; background: #0b0e11; color: #eaecef;
+    font-size: 13px; line-height: 1.4;
+  }
+  h1 { font-size: 16px; margin: 0 0 8px; color: #f0b90b; }
+  .toolbar {
+    display: flex; gap: 8px; margin-bottom: 10px; flex-wrap: wrap;
+    align-items: center;
+  }
+  button {
+    background: #f0b90b; color: #0b0e11; border: none;
+    padding: 8px 14px; border-radius: 6px; font-weight: 600;
+    font-size: 13px; cursor: pointer; min-height: 36px;
+  }
+  button:active { opacity: 0.8; }
+  button:disabled { background: #555; color: #999; }
+  .status { font-size: 12px; color: #848e9c; }
+  .status.ok { color: #0ecb81; }
+  .status.err { color: #f6465d; }
+  table {
+    width: 100%; border-collapse: collapse; font-size: 12px;
+  }
+  th, td {
+    padding: 6px 3px; text-align: center; border-bottom: 1px solid #2b3139;
+  }
+  th {
+    background: #1e2329; color: #848e9c; font-weight: 600;
+    position: sticky; top: 0; z-index: 2; font-size: 10px;
+  }
+  tr:nth-child(even) { background: #181a20; }
+  .signal-AL { color: #0ecb81; font-weight: 700; }
+  .signal-SAT { color: #f6465d; font-weight: 700; }
+  .signal-BEKLE { color: #f0b90b; font-weight: 600; }
+  .tf-score { font-size: 11px; }
+  .wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  .hint { font-size: 11px; color: #5e6673; margin-top: 8px; line-height: 1.5; }
+  .num { font-variant-numeric: tabular-nums; }
+</style>
+</head>
+<body>
+
+<h1>Binance Futures USDT Sinyal Tarayıcı</h1>
+
+<div class="toolbar">
+  <button id="btnScan" onclick="runScan()">Manuel Tara</button>
+  <span id="status" class="status">Hazır</span>
+</div>
+
+<div class="wrap">
+  <table id="resultTable">
+    <thead>
+      <tr>
+        <th>#</th>
+        <th>Sembol</th>
+        <th>Fiyat</th>
+        <th>Giriş Aralığı</th>
+        <th>TP</th>
+        <th>SL</th>
+        <th>15m</th>
+        <th>1h</th>
+        <th>4h</th>
+        <th>1d</th>
+        <th>Sinyal</th>
+      </tr>
+    </thead>
+    <tbody id="tbody">
+      <tr><td colspan="11" style="padding:20px;color:#5e6673;">Henüz tarama yapılmadı. "Manuel Tara" butonuna basın.</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<div class="hint">
+  Otomatik tarama: Sayfa açık kaldığı sürece her 15 dakikada bir otomatik çalışır.<br>
+  Sinyal: 4 zaman diliminde ağırlıklı puanlama. ≥ +6 → AL, ≤ -6 → SAT, arası → BEKLE.<br>
+  TP/SL: 15m ATR(14) tabanlı. AL için TP = fiyat + 3×ATR, SL = fiyat − 1.5×ATR. SAT için tersi.<br>
+  Yatırım tavsiyesi değildir.
+</div>
+
+<script>
+// ==================== CONFIG ====================
+const BASE = 'https://fapi.binance.com';
+const TOP_N = 40;
+const SCAN_INTERVAL_MS = 15 * 60 * 1000;
+const SIGNAL_THRESHOLD = 6;
+const KLINES_LIMIT = 300;
+
+// ==================== INDICATORS ====================
+
+function dema(arr, period) {
+  if (arr.length < period * 2) return null;
+  const ema1 = [];
+  const k = 2 / (period + 1);
+  let val = arr.slice(0, period).reduce((a, b) => a + b, 0) / period;
+  ema1.push(val);
+  for (let i = period; i < arr.length; i++) {
+    val = arr[i] * k + val * (1 - k);
+    ema1.push(val);
+  }
+  const ema2 = ema(ema1, period);
+  if (ema2 === null) return null;
+  return 2 * ema1[ema1.length - 1] - ema2;
+}
+
+function ema(arr, period) {
+  if (arr.length < period) return null;
+  const k = 2 / (period + 1);
+  let val = arr.slice(0, period).reduce((a, b) => a + b, 0) / period;
+  for (let i = period; i < arr.length; i++) {
+    val = arr[i] * k + val * (1 - k);
+  }
+  return val;
+}
+
+function rsi(closes, period = 14) {
+  if (closes.length < period + 1) return null;
+  let gains = 0, losses = 0;
+  for (let i = 1; i <= period; i++) {
+    const d = closes[i] - closes[i - 1];
+    if (d >= 0) gains += d; else losses -= d;
+  }
+  let avgGain = gains / period;
+  let avgLoss = losses / period;
+  for (let i = period + 1; i < closes.length; i++) {
+    const d = closes[i] - closes[i - 1];
+    avgGain = (avgGain * (period - 1) + (d > 0 ? d : 0)) / period;
+    avgLoss = (avgLoss * (period - 1) + (d < 0 ? -d : 0)) / period;
+  }
+  if (avgLoss === 0) return 100;
+  const rs = avgGain / avgLoss;
+  return 100 - 100 / (1 + rs);
+}
+
+function bollinger(closes, period = 20, mult = 2) {
+  if (closes.length < period) return null;
+  const slice = closes.slice(-period);
+  const mid = slice.reduce((a, b) => a + b, 0) / period;
+  const variance = slice.reduce((a, b) => a + (b - mid) ** 2, 0) / period;
+  const std = Math.sqrt(variance);
+  return { upper: mid + mult * std, middle: mid, lower: mid - mult * std };
+}
+
+function wilderSmooth(values, period) {
+  const result = [];
+  let sum = 0;
+  for (let i = 0; i < period; i++) sum += values[i];
+  result.push(sum / period);
+  for (let i = period; i < values.length; i++) {
+    const prev = result[result.length - 1];
+    result.push((prev * (period - 1) + values[i]) / period);
+  }
+  return result;
+}
+
+function trueRange(highs, lows, closes) {
+  const tr = [highs[0] - lows[0]];
+  for (let i = 1; i < closes.length; i++) {
+    tr.push(Math.max(
+      highs[i] - lows[i],
+      Math.abs(highs[i] - closes[i - 1]),
+      Math.abs(lows[i] - closes[i - 1])
+    ));
+  }
+  return tr;
+}
+
+function calcATR(highs, lows, closes, period = 14) {
+  const tr = trueRange(highs, lows, closes);
+  const atrSeries = wilderSmooth(tr.slice(1), period);
+  return atrSeries[atrSeries.length - 1];
+}
+
+function calcSupertrend(highs, lows, closes, period = 10, multiplier = 3) {
+  const len = closes.length;
+  if (len < period * 2) return null;
+  const tr = trueRange(highs, lows, closes);
+  const atrSeries = wilderSmooth(tr.slice(1), period);
+  const hl2 = highs.map((h, i) => (h + lows[i]) / 2);
+  const basicUpper = hl2.map((v, i) => i - 1 >= 0 && atrSeries[i - 1] !== undefined ? v + multiplier * atrSeries[i - 1] : v);
+  const basicLower = hl2.map((v, i) => i - 1 >= 0 && atrSeries[i - 1] !== undefined ? v - multiplier * atrSeries[i - 1] : v);
+  const finalUpper = [...basicUpper];
+  const finalLower = [...basicLower];
+  const trend = new Array(len).fill(1);
+  for (let i = period + 1; i < len; i++) {
+    if (basicUpper[i] < finalUpper[i - 1] || closes[i - 1] > finalUpper[i - 1]) {
+      finalUpper[i] = basicUpper[i];
+    } else {
+      finalUpper[i] = finalUpper[i - 1];
+    }
+    if (basicLower[i] > finalLower[i - 1] || closes[i - 1] < finalLower[i - 1]) {
+      finalLower[i] = basicLower[i];
+    } else {
+      finalLower[i] = finalLower[i - 1];
+    }
+    if (trend[i - 1] === 1) {
+      trend[i] = closes[i] < finalLower[i] ? -1 : 1;
+    } else {
+      trend[i] = closes[i] > finalUpper[i] ? 1 : -1;
+    }
+  }
+  return { direction: trend[len - 1], upper: finalUpper[len - 1], lower: finalLower[len - 1] };
+}
+
+function calcADX(highs, lows, closes, period = 14) {
+  const len = closes.length;
+  if (len < period * 2 + 1) return null;
+  const plusDM = [0], minusDM = [0], tr = [highs[0] - lows[0]];
+  for (let i = 1; i < len; i++) {
+    const up = highs[i] - highs[i - 1];
+    const down = lows[i - 1] - lows[i];
+    plusDM.push(up > down && up > 0 ? up : 0);
+    minusDM.push(down > up && down > 0 ? down : 0);
+    tr.push(Math.max(
+      highs[i] - lows[i],
+      Math.abs(highs[i] - closes[i - 1]),
+      Math.abs(lows[i] - closes[i - 1])
+    ));
+  }
+  const smooth = (arr) => {
+    const out = [];
+    let sum = 0;
+    for (let i = 1; i <= period; i++) sum += arr[i];
+    out.push(sum);
+    for (let i = period + 1; i < arr.length; i++) {
+      out.push(out[out.length - 1] - out[out.length - 1] / period + arr[i]);
+    }
+    return out;
+  };
+  const sTR = smooth(tr);
+  const sPlusDM = smooth(plusDM);
+  const sMinusDM = smooth(minusDM);
+  const dxSeries = [];
+  for (let i = 0; i < sTR.length; i++) {
+    if (sTR[i] === 0) { dxSeries.push(0); continue; }
+    const diPlus = 100 * sPlusDM[i] / sTR[i];
+    const diMinus = 100 * sMinusDM[i] / sTR[i];
+    const sum = diPlus + diMinus;
+    dxSeries.push(sum === 0 ? 0 : 100 * Math.abs(diPlus - diMinus) / sum);
+  }
+  if (dxSeries.length < period) return null;
+  let adxVal = dxSeries.slice(0, period).reduce((a, b) => a + b, 0) / period;
+  for (let i = period; i < dxSeries.length; i++) {
+    adxVal = (adxVal * (period - 1) + dxSeries[i]) / period;
+  }
+  const lastIdx = sTR.length - 1;
+  const diPlus = sTR[lastIdx] === 0 ? 0 : 100 * sPlusDM[lastIdx] / sTR[lastIdx];
+  const diMinus = sTR[lastIdx] === 0 ? 0 : 100 * sMinusDM[lastIdx] / sTR[lastIdx];
+  return { adx: adxVal, diPlus, diMinus };
+}
+
+function obv(closes, volumes) {
+  if (closes.length < 2) return null;
+  let val = 0;
+  for (let i = 1; i < closes.length; i++) {
+    if (closes[i] > closes[i - 1]) val += volumes[i];
+    else if (closes[i] < closes[i - 1]) val -= volumes[i];
+  }
+  return val;
+}
+
+// ==================== SCORING ====================
+
+function scoreTimeframe(klines) {
+  if (klines.length < 250) return { score: 0, detail: 'yetersiz veri', atr: null };
+  const closes = klines.map(k => parseFloat(k[4]));
+  const highs = klines.map(k => parseFloat(k[2]));
+  const lows = klines.map(k => parseFloat(k[3]));
+  const volumes = klines.map(k => parseFloat(k[5]));
+  const price = closes[closes.length - 1];
+
+  let score = 0;
+  const parts = [];
+
+  const r = rsi(closes, 14);
+  if (r !== null) {
+    if (r < 30) { score += 1; parts.push('RSI超卖'); }
+    else if (r > 70) { score -= 1; parts.push('RSI超买'); }
+  }
+
+  const d7 = dema(closes, 7);
+  const d25 = dema(closes, 25);
+  if (d7 !== null && d25 !== null) {
+    if (d7 > d25) { score += 2; parts.push('DEMA7>25'); }
+    else { score -= 2; parts.push('DEMA7<25'); }
+  }
+
+  const d99 = dema(closes, 99);
+  const d112 = dema(closes, 112);
+  const d200 = dema(closes, 200);
+  if (d99 !== null && d112 !== null && d200 !== null) {
+    if (price > d99 && price > d112 && price > d200) { score += 2; parts.push('价格>长期DEMA'); }
+    else if (price < d99 && price < d112 && price < d200) { score -= 2; parts.push('价格<长期DEMA'); }
+  }
+
+  const bb = bollinger(closes, 20, 2);
+  if (bb) {
+    const bandWidth = bb.upper - bb.lower;
+    if (bandWidth > 0) {
+      if (price < bb.lower + bandWidth * 0.1) { score += 1; parts.push('布林下轨'); }
+      else if (price > bb.upper - bandWidth * 0.1) { score -= 1; parts.push('布林上轨'); }
+    }
+  }
+
+  const st = calcSupertrend(highs, lows, closes, 10, 3);
+  if (st) {
+    if (st.direction === 1) { score += 2; parts.push('ST多'); }
+    else { score -= 2; parts.push('ST空'); }
+  }
+
+  const adxRes = calcADX(highs, lows, closes, 14);
+  if (adxRes && adxRes.adx > 25) {
+    if (adxRes.diPlus > adxRes.diMinus) { score += 1; parts.push('ADX多'); }
+    else { score -= 1; parts.push('ADX空'); }
+  }
+
+  const obvVal = obv(closes, volumes);
+  if (obvVal !== null) {
+    const obvSeries = [];
+    let o = 0;
+    for (let i = 1; i < closes.length; i++) {
+      if (closes[i] > closes[i - 1]) o += volumes[i];
+      else if (closes[i] < closes[i - 1]) o -= volumes[i];
+      obvSeries.push(o);
+    }
+    if (obvSeries.length >= 20) {
+      const obvSma = obvSeries.slice(-20).reduce((a, b) => a + b, 0) / 20;
+      if (obvSeries[obvSeries.length - 1] > obvSma) { score += 1; parts.push('OBV强'); }
+      else { score -= 1; parts.push('OBV弱'); }
+    }
+  }
+
+  const atrVal = calcATR(highs, lows, closes, 14);
+  return { score, detail: parts.join(' '), atr: atrVal };
+}
+
+// ==================== API ====================
+
+async function fetchTopSymbols() {
+  const res = await fetch(BASE + '/fapi/v1/ticker/24hr');
+  if (!res.ok) throw new Error('ticker/24hr HTTP ' + res.status);
+  const data = await res.json();
+  const usdt = data.filter(d =>
+    d.symbol.endsWith('USDT') &&
+    !d.symbol.includes('_') &&
+    parseFloat(d.quoteVolume) > 0
+  );
+  usdt.sort((a, b) => parseFloat(b.quoteVolume) - parseFloat(a.quoteVolume));
+  return usdt.slice(0, TOP_N).map(d => ({
+    symbol: d.symbol,
+    price: parseFloat(d.lastPrice)
+  }));
+}
+
+async function fetchKlines(symbol, interval) {
+  const url = BASE + '/fapi/v1/klines?symbol=' + symbol + '&interval=' + interval + '&limit=' + KLINES_LIMIT;
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(symbol + ' ' + interval + ' HTTP ' + res.status);
+  return res.json();
+}
+
+// ==================== MAIN SCAN ====================
+
+let scanning = false;
+
+function fmtPrice(v) {
+  if (v === null || v === undefined) return '-';
+  if (v >= 1000) return v.toFixed(2);
+  if (v >= 1) return v.toFixed(4);
+  if (v >= 0.01) return v.toFixed(5);
+  return v.toFixed(7);
+}
+
+async function runScan() {
+  if (scanning) return;
+  scanning = true;
+  const btn = document.getElementById('btnScan');
+  const statusEl = document.getElementById('status');
+  const tbody = document.getElementById('tbody');
+  btn.disabled = true;
+  statusEl.textContent = 'Semboller alınıyor...';
+  statusEl.className = 'status';
+
+  try {
+    const symbols = await fetchTopSymbols();
+    statusEl.textContent = symbols.length + ' sembol, K线 verileri çekiliyor...';
+    tbody.innerHTML = '';
+
+    const intervals = ['15m', '1h', '4h', '1d'];
+    const results = [];
+
+    for (let i = 0; i < symbols.length; i++) {
+      const sym = symbols[i].symbol;
+      const currentPrice = symbols[i].price;
+      statusEl.textContent = 'Taranıyor ' + (i + 1) + '/' + symbols.length + ': ' + sym;
+      try {
+        const [k15, k1h, k4h, k1d] = await Promise.all(
+          intervals.map(iv => fetchKlines(sym, iv))
+        );
+        const s15 = scoreTimeframe(k15);
+        const s1h = scoreTimeframe(k1h);
+        const s4h = scoreTimeframe(k4h);
+        const s1d = scoreTimeframe(k1d);
+        const total = s15.score + s1h.score + s4h.score + s1d.score;
+        let signal = 'BEKLE';
+        if (total >= SIGNAL_THRESHOLD) signal = 'AL';
+        else if (total <= -SIGNAL_THRESHOLD) signal = 'SAT';
+
+        let entryLow = null, entryHigh = null, tp = null, sl = null;
+        if (signal === 'AL' && s15.atr) {
+          entryLow = currentPrice - 0.25 * s15.atr;
+          entryHigh = currentPrice + 0.25 * s15.atr;
+          tp = currentPrice + 3 * s15.atr;
+          sl = currentPrice - 1.5 * s15.atr;
+        } else if (signal === 'SAT' && s15.atr) {
+          entryLow = currentPrice - 0.25 * s15.atr;
+          entryHigh = currentPrice + 0.25 * s15.atr;
+          tp = currentPrice - 3 * s15.atr;
+          sl = currentPrice + 1.5 * s15.atr;
+        }
+
+        results.push({ sym, currentPrice, entryLow, entryHigh, tp, sl, s15, s1h, s4h, s1d, total, signal });
+      } catch (e) {
+        results.push({ sym, error: e.message });
+      }
+    }
+
+    results.forEach((r, idx) => {
+      const tr = document.createElement('tr');
+      if (r.error) {
+        tr.innerHTML = '<td>' + (idx + 1) + '</td><td>' + r.sym + '</td><td colspan="9" style="color:#f6465d;">' + r.error + '</td>';
+      } else {
+        const fmt = (s) => '<span class="tf-score">' + (s.score > 0 ? '+' : '') + s.score + '</span>';
+        const priceStr = fmtPrice(r.currentPrice);
+        const rangeStr = (r.entryLow !== null && r.entryHigh !== null)
+          ? fmtPrice(r.entryLow) + ' ~ ' + fmtPrice(r.entryHigh) : '-';
+        const tpStr = fmtPrice(r.tp);
+        const slStr = fmtPrice(r.sl);
+
+        tr.innerHTML =
+          '<td>' + (idx + 1) + '</td>' +
+          '<td>' + r.sym + '</td>' +
+          '<td class="num">' + priceStr + '</td>' +
+          '<td class="num" style="font-size:10px;">' + rangeStr + '</td>' +
+          '<td class="num" style="color:#0ecb81;">' + tpStr + '</td>' +
+          '<td class="num" style="color:#f6465d;">' + slStr + '</td>' +
+          '<td>' + fmt(r.s15) + '</td>' +
+          '<td>' + fmt(r.s1h) + '</td>' +
+          '<td>' + fmt(r.s4h) + '</td>' +
+          '<td>' + fmt(r.s1d) + '</td>' +
+          '<td class="signal-' + r.signal + '">' + r.signal + '</td>';
+      }
+      tbody.appendChild(tr);
+    });
+
+    statusEl.textContent = 'Tamamlandı: ' + new Date().toLocaleTimeString();
+    statusEl.className = 'status ok';
+  } catch (e) {
+    statusEl.textContent = 'Hata: ' + e.message;
+    statusEl.className = 'status err';
+    console.error(e);
+  } finally {
+    scanning = false;
+    btn.disabled = false;
+  }
+}
+
+setInterval(() => {
+  if (!scanning) runScan();
+}, SCAN_INTERVAL_MS);
+
+setTimeout(() => { if (!scanning) runScan(); }, 3000);
+</script>
+
+</body>
+</html>
