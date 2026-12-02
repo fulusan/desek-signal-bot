@@ -477,7 +477,11 @@ setInterval(() => {
 }, SCAN_INTERVAL_MS);
 
 setTimeout(() => { if (!scanning) runScan(); }, 3000);
-</script>
+</if (navigator.storage && navigator.storage.persist) {
+  navigator.storage.persist().then(granted => {
+    if (granted) console.log("Kalıcı depolama izni başarılı");
+  });
+}>
 
-</body>
+</body>b
 </html>
